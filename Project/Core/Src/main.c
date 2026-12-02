@@ -23,7 +23,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "OLED.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -33,7 +33,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define OLED_I2C_ADDR   (0x3C << 1)     /* 7 位地址左移一位，得 0x78 */
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/

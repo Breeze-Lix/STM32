@@ -276,13 +276,296 @@ probe_err = hi2c1.ErrorCode;
 4. **缩短杜邦线**：超过 20 cm 开始不可靠。
 5. **断电重上电**：从机可能仍攥着 SDA 不放。
 
-### 第 3 步 · 命令与数据 ⬜
+### 第 3 步 · 命令与数据 ✅（2026-12-01）
 
-_（待补充）_
+#### 3.1 控制字节：SSD1306 的方言
 
-### 第 4 步 · 初始化序列 ⬜
+SSD1306 只有一个 I2C 地址，没有额外引脚区分命令和数据。办法是：**每个传输段的第一个字节是「控制字节」**。
 
-_（待补充）_
+| 控制字节 | 二进制 | Co | D/C# | 含义 |
+| --- | --- | --- | --- | --- |
+| `0x00` | `0000 0000` | 0 | 0 | 后续全为**命令** |
+| `0x40` | `0100 0000` | 0 | 1 | 后续全为**数据** |
+
+`D/C#` = Data/Command（`#` 表示低有效）；`Co` = Continuation，0 表示后续同类字节连续发送、不再插控制字节。
+
+写一条命令（`0xAE` 关显示）时线上实际是：
+
+```
+[START] [0x78] [ACK] [0x00] [ACK] [0xAE] [ACK] [STOP]
+         地址          控制字节   命令
+```
+
+**一次写命令 = 发 2 个字节，不是 1 个。** 新手最常见的错误就是只发 1 字节：地址正确、ACK 正常、不报任何错，但屏幕永远没反应。
+
+> 控制字节必须与内容在**同一个传输段**内。拆成两次传输会插入 `STOP`+`START`，第二段没有控制字节，行为未定义。
+
+#### 3.2 `Core/Inc/OLED.h`
+
+```c
+#ifndef __OLED_H
+#define __OLED_H
+
+#include <stdint.h>
+
+#define OLED_I2C_ADDR   (0x3C << 1)     /* 7 位地址左移一位 = 0x78 */
+
+void OLED_WriteCommand(uint8_t cmd);
+void OLED_WriteData(uint8_t dat);
+
+#endif /* __OLED_H */
+```
+
+用 `<stdint.h>` 而非 `main.h`，使 `OLED.h` 不依赖 CubeMX 生成的文件；第 6 步包含字库时正需要它先提供 `uint8_t`。
+
+#### 3.3 `Core/Src/OLED.c`
+
+```c
+#include "OLED.h"
+#include "i2c.h"        /* 提供 hi2c1 与 HAL_I2C_Master_Transmit */
+
+void OLED_WriteCommand(uint8_t cmd)
+{
+    uint8_t buf[2];
+
+    buf[0] = 0x00;      /* 控制字节: Co=0, D/C#=0 -> 后续为命令 */
+    buf[1] = cmd;
+
+    HAL_I2C_Master_Transmit(&hi2c1, OLED_I2C_ADDR, buf, 2, 100);
+}
+
+void OLED_WriteData(uint8_t dat)
+{
+    uint8_t buf[2];
+
+    buf[0] = 0x40;      /* 控制字节: Co=0, D/C#=1 -> 后续为数据 */
+    buf[1] = dat;
+
+    HAL_I2C_Master_Transmit(&hi2c1, OLED_I2C_ADDR, buf, 2, 100);
+}
+```
+
+此处刻意不检查返回值：SSD1306 只要地址正确必然 ACK，命令失败也无补救手段。错误处理统一留到第 7 步。
+
+#### 3.4 把 OLED.c 加入 Keil 工程
+
+1. 打开 `Project/MDK-ARM/Project.uvprojx`
+2. 左侧 `Project` 窗口找到分组 **`Application/User/Core`**（与 `main.c`、`i2c.c` 同组）
+3. 右键该分组 → **`Add Existing Files to Group 'Application/User/Core'...`**
+4. 定位到 `..\Core\Src`；列表为空时把文件类型改为 **`All files (*.*)`**
+5. 选中 `OLED.c` → `Add` → `Close`
+6. 展开分组确认 `OLED.c` 已出现
+
+头文件路径无需修改，`../Core/Inc` 已在 `IncludePath` 中。
+
+#### 3.5 验证
+
+屏幕**不会有任何变化**，因为尚未发送初始化序列，SSD1306 上电后处于关闭状态。
+
+1. 编译（`F7`）应为 `0 Error(s), 0 Warning(s)`。若报 `undefined symbol OLED_WriteCommand`，说明 3.4 添加失败。
+2. `main.c` 的 `/* USER CODE BEGIN Includes */` 加 `#include "OLED.h"`，`/* USER CODE BEGIN 2 */` 中调用 `OLED_WriteCommand(0xAE);`
+3. 在 `HAL_I2C_Master_Transmit` 行设断点，调试运行，看返回值是否为 `HAL_OK`
+
+> `HAL_OK` 只证明「2 个字节被收下」，不证明「命令被正确执行」——SSD1306 对任何字节都 ACK。真正的验收在第 4 步：初始化完成后屏幕必须亮。
+
+#### 3.6 一处必须清理
+
+第 2 步曾在 `main.c` 的 `/* USER CODE BEGIN PD */` 中定义 `#define OLED_I2C_ADDR (0x3C << 1)`，与 `OLED.h` 重复。**删掉 main.c 里的那份**，统一使用 `OLED.h`。
+
+两份完全相同的定义编译器不报错，但以后改地址只改一处会出现「改了不生效」的疑难问题。**一个东西只在一处定义。**
+
+#### 3.7 宏定义的边界：不要包电平
+
+**结论：不要定义 `SCL_H()` / `SDA_L()` 这类电平宏。** 那是**软件 I2C** 的写法。
+
+| | 硬件 I2C（本项目） | 软件 I2C |
+| --- | --- | --- |
+| 驱动者 | I2C1 外设硬件 | CPU 用 `HAL_GPIO_WritePin` 逐位写 |
+| 引脚模式 | `GPIO_MODE_AF_OD` 复用开漏 | `GPIO_MODE_OUTPUT_OD` 普通输出 |
+| 谁控制 SCL 翻转 | 外设按 CCR 自动翻转 | 代码调 `SCL_H()` / `SCL_L()` |
+| 起始/停止 | 外设自动生成 | 代码手动摆时序 |
+| 需要电平宏 | **不需要** | 必须有 |
+
+PB6/PB7 已交给 I2C1 外设，AF 模式下引脚输出由外设接管，`HAL_GPIO_WritePin` 写的 `ODR` 被硬件忽略，**写了不生效**，只会造成「我明明控制了却没反应」的错觉。
+
+> **`ReadPin` 在 AF 模式下仍然有效**（`IDR` 始终反映真实电平）。这是唯一该碰引脚的地方，可用于检测总线是否被拉死。**只读不写。**
+
+#### 3.8 该定义的三个宏
+
+包「易变配置」，不包「物理电平」：
+
+```c
+/* ---- 私有配置，放 OLED.c 中，不进头文件 ---- */
+#define OLED_I2C        (&hi2c1)    /* 换 I2C 外设只改这一行 */
+#define OLED_TIMEOUT    100         /* 单次传输超时(ms) */
+
+#define OLED_CTRL_CMD   0x00        /* Co=0, D/C#=0 -> 后续为命令 */
+#define OLED_CTRL_DATA  0x40        /* Co=0, D/C#=1 -> 后续为数据 */
+```
+
+| 宏 | 解决什么问题 |
+| --- | --- |
+| `OLED_I2C` | 换到 I2C2 或挂第二块屏时，只改一行，不必满文件搜 `&hi2c1` |
+| `OLED_TIMEOUT` | 超时是最常调参数（线长/干扰大要加大），不该散落在调用里 |
+| `OLED_CTRL_CMD` / `_DATA` | 消灭魔数 `0x00`/`0x40`；若手滑写成 `0x04`，屏幕会**静默出错**，具名宏能在 review 时看出 |
+
+**分工原则：这四个宏放 `OLED.c`，不放 `OLED.h`。** 外部不需要知道用哪个句柄、超时多少。头文件只暴露「能干什么」，`.c` 隐藏「怎么干」。
+
+封装的实质：**对外最小接口，对内最大自由。** 以后改用中断/DMA 传输，只动 `OLED.c`，`main.c` 一行不改。
+
+#### 3.9 何时才真需要 SCL/SDA 宏
+
+1. **改用软件 I2C**（引脚不够、或 I2C 外设损坏）—— 那时 SCL/SDA 就是普通 GPIO，宏是刚需。
+2. **做 I2C 总线恢复** —— F1 经典故障：从机把 SDA 拉死，硬件 I2C 再也发不出 START。标准做法是临时把 SCL 切成普通 GPIO，手动打 9 个时钟逼从机释放 SDA，再切回复用模式。此时需要 `SCL_H()` / `SCL_L()`。
+
+第 2 种是排障工具而非日常驱动，等真正遇到 BUSY 卡死时再加。
+
+#### 3.10 代码复核（2026-12-01）
+
+复核发现并修正 3 处：
+
+| 问题 | 位置 | 修正 |
+| --- | --- | --- |
+| 缺 `#include "OLED.h"`，`OLED_I2C_ADDR` 未定义 → 编译报 `#20: identifier undefined` | `main.c` USER CODE Includes | 补上 include |
+| 魔数 `0x00` 未走宏 | `OLED.c` `OLED_WriteCommand` | 改为 `OLED_CTRL_CMD` |
+| 宏缺括号，`&hi2c1` 存在运算符优先级隐患 | `OLED.c` | 改为 `(&hi2c1)` |
+
+最终 `OLED.c` 头部：
+
+```c
+#include "OLED.h"
+#include "i2c.h"
+#include "OLED_Font.h"      /* 第 6 步启用；位置必须在 OLED.h 之后 */
+
+#define OLED_I2C        (&hi2c1)
+#define OLED_TIMEOUT    100
+
+#define OLED_CTRL_CMD   0x00
+#define OLED_CTRL_DATA  0x40
+```
+
+字库提前包含时会报 `#177-D: variable "OLED_F8x16" was declared but never referenced`，第 6 步用上即消失，可忽略。
+
+> **宏带运算符必须整体加括号。** 否则 `OLED_I2C->Instance` 会展开成 `&hi2c1->Instance`，因 `->` 优先级高于 `&`，实际等于 `&(hi2c1->Instance)`，语义全变，且可能编译通过后跑飞。
+
+### 第 4 步 · 初始化序列 ✅（2026-12-02）
+
+#### 4.1 为什么上电后不亮
+
+SSD1306 出厂处于关闭状态，内部寄存器为「通用默认值」，不保证适配 128×64。点亮不是一条命令，而是**按序配置 20 多条命令**。顺序有讲究：电荷泵必须在开显示之前打开，否则开了也是黑的。
+
+#### 4.2 三条必须懂的命令
+
+**① `0x8D, 0x14` —— 电荷泵（最关键）**
+
+OLED 发光需 7~9 V，模块只供 3.3 V，靠 SSD1306 内部电荷泵升压。`0x8D` 后跟的参数 `0x14`（`1010b`）bit2=1 为开启，`0x10` 为关闭。
+
+**「初始化全对但屏幕全黑」的头号原因**就是漏了这条或误写成 `0x10`——不报任何错。
+
+**② `0x20, 0x00` —— 内存寻址模式**
+
+| 参数 | 模式 | 行为 |
+| --- | --- | --- |
+| `0x00` | 水平 | 列自动 +1，到 127 后跳下一页第 0 列 |
+| `0x01` | 垂直 | 行自动 +1，到 7 后跳下一列第 0 页 |
+| `0x02` | 页 | **不自动递增**，每页需手动设光标 |
+
+选 `0x00`，可直接连续写入 1024 字节。选 `0x02` 则每页都要重设位置。此选择决定第 5 步的写法。
+
+**③ `0xA8, 0x3F` —— 多路复用率**
+
+64 行 → 参数 = 64 − 1 = `0x3F`。设错症状：图像纵向压缩、上下重复、或只有半屏有内容。
+
+#### 4.3 代码
+
+`OLED.h` 增加声明：
+
+```c
+void OLED_Init(void);
+```
+
+`OLED.c` 增加实现：
+
+```c
+void OLED_Init(void)
+{
+    HAL_Delay(100);                 /* 上电等待 VDD 稳定，必须保留 */
+
+    /* ---- 第一组：基础配置 ---- */
+    OLED_WriteCommand(0xAE);        /* 关显示 */
+    OLED_WriteCommand(0xD5);        /* 时钟分频 / 振荡频率 */
+    OLED_WriteCommand(0x80);
+    OLED_WriteCommand(0xA8);        /* 多路复用率 */
+    OLED_WriteCommand(0x3F);        /* 64 行 (0x3F + 1) */
+    OLED_WriteCommand(0xD3);        /* 显示偏移 */
+    OLED_WriteCommand(0x00);
+    OLED_WriteCommand(0x40);        /* 显示起始行 = 0 */
+
+    /* ---- 第二组：方向与硬件参数 ---- */
+    OLED_WriteCommand(0xA1);        /* 段重映射：左右正常 (0xA0 为反) */
+    OLED_WriteCommand(0xC8);        /* COM 扫描：上下正常 (0xC0 为反) */
+    OLED_WriteCommand(0xDA);        /* COM 引脚硬件配置 */
+    OLED_WriteCommand(0x12);        /* 交替 COM，适配 128x64 */
+    OLED_WriteCommand(0x81);        /* 对比度 */
+    OLED_WriteCommand(0xCF);
+    OLED_WriteCommand(0xD9);        /* 预充电周期 */
+    OLED_WriteCommand(0xF1);
+    OLED_WriteCommand(0xDB);        /* VCOMH 电压 */
+    OLED_WriteCommand(0x30);
+
+    /* ---- 第三组：寻址、电源与显示开关 ---- */
+    OLED_WriteCommand(0x20);        /* 内存寻址模式 */
+    OLED_WriteCommand(0x00);        /* 水平寻址 */
+    OLED_WriteCommand(0x8D);        /* 电荷泵 */
+    OLED_WriteCommand(0x14);        /* 开启（0x10 为关闭） */
+    OLED_WriteCommand(0xA4);        /* 显示跟随 RAM（0xA5 为强制全亮） */
+    OLED_WriteCommand(0xA6);        /* 正常显示（0xA7 为反色） */
+    OLED_WriteCommand(0xAF);        /* 开显示 */
+}
+```
+
+`HAL_Delay(100)` 不可删：SSD1306 上电内部复位需时间，过早发命令不被接受。用 `HAL_Delay` 而非空循环，主频变更后仍有效。
+
+#### 4.4 其余命令速查（不必背）
+
+| 命令 | 作用 | 改动后果 |
+| --- | --- | --- |
+| `0xD5, 0x80` | 振荡频率与分频 | 影响刷新率与闪烁 |
+| `0xD3, 0x00` | 显示整体偏移 | 非 0 会让画面上下滚一段 |
+| `0x40` | 显示起始行 | 用于滚屏动画，通常填 0 |
+| `0x81, 0xCF` | 对比度 0x00~0xFF | 调亮度，嫌暗可加大 |
+| `0xD9, 0xF1` | 预充电周期 | 影响亮度与功耗 |
+| `0xDB, 0x30` | VCOMH 电压 | 影响对比度，不建议乱改 |
+| `0xA4` | 显示跟随 RAM | 换 `0xA5` 强制全亮（调试用） |
+| `0xA6` | 正常显示 | 换 `0xA7` 全屏反色 |
+
+#### 4.5 验证技巧：用 `0xA5` 区分「点亮了但全黑」和「没点亮」
+
+初始化完成后屏幕是「已开启但全黑」，与未上电状态肉眼几乎无差别，极易误判失败。
+
+把 `0xA4` 临时改为 `0xA5`（Entire Display ON，忽略显存、强制所有像素点亮）：
+
+- **整屏变白** → 初始化全部正确，改回 `0xA4` 继续
+- **仍全黑** → 查电荷泵与 `0xAF`
+
+> 以后调 OLED 遇到「不亮」，第一个动作就是发 `0xA5`。
+
+#### 4.6 调用位置
+
+`main.c` 的 `/* USER CODE BEGIN 2 */` 中调用 `OLED_Init();`。
+
+必须在 `MX_I2C1_Init();` 之后（`hi2c1` 尚未初始化时调用等于操作空句柄），且**只调用一次**，不可放入 `while(1)`，否则周期性重新初始化导致闪屏。
+
+#### 4.7 失败对照表
+
+| 症状 | 原因 |
+| --- | --- |
+| 全黑，`0xA5` 也不亮 | 电荷泵未开（参数非 `0x14`）、`0xAF` 未发、或 `HAL_Delay(100)` 被删 |
+| 全黑但 `0xA5` 能全白 | 初始化正确，仅显存无数据 —— 正常，第 5 步才写内容 |
+| 图像上下颠倒 | `0xC8` 写成 `0xC0` |
+| 图像左右镜像 | `0xA1` 写成 `0xA0` |
+| 只有上半屏有内容 / 图像压扁 | `0xA8` 参数非 `0x3F` |
+| 横向条纹或隔行缺失 | `0xDA` 参数非 `0x12` |
 
 ### 第 5 步 · 显存模型 ⬜
 
