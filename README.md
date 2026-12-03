@@ -16,7 +16,9 @@
 | 4 | 初始化序列 | ✅ | `OLED_Init`（批量发送 23 条） |
 | 5 | 显存模型：页与列 | ✅ | `OLED_SetCursor` / `OLED_Clear` / `OLED_Test` |
 | 6 | 字库与显示字符 | ✅ | `OLED_ShowChar` / `OLED_ShowString` |
-| 7 | 接口封装 | ⬜ | `ShowNum` / `ShowHexNum` 等 |
+| 7 | 接口封装：显示数字 | ✅ | `ShowNum` / `ShowSignedNum` / `ShowHexNum` / `ShowBinNum` |
+
+**模块状态：已完成。** 12 个函数、4 行数字显示实测通过。
 
 **已实测确认**：`0x78` 有应答（`probe_ret = 0x00`、`probe_err = 0x00`）；`OLED_Test(0x0F)` 出现 **8 条亮纹**且首条位于屏幕顶端（bit0 在页内最上）；屏幕为 **128×64**。
 
@@ -1055,9 +1057,191 @@ OLED OK!
 | 鬼画符、杂乱图案 | 索引越界（未加保护或传了中文） |
 | 文字落在第 3、5 行 | `Line` 用了 0 起始，或漏乘 2 |
 
-### 第 7 步 · 接口封装 ⬜
+### 第 7 步 · 接口封装：显示数字 ✅（2026-12-03）
 
-_（待补充）_
+#### 7.1 核心：除法取位
+
+`ShowString` 只收字符串，整数要拆成字符。取第 k 位（从高位数）：
+
+```c
+位值 = Number / 10^(Length-1-k) % 10
+```
+
+先**除**砍掉低位，再**取模**取个位。以 `1234`、`Length=4` 为例：
+
+```
+1234 / 1000 % 10 = 1
+1234 /  100 % 10 = 2
+1234 /   10 % 10 = 3
+1234 /    1 % 10 = 4
+```
+
+十六进制把 10 换 16，二进制换 2 —— **三个函数共用一套逻辑，只改进制**。
+
+#### 7.2 乘方辅助函数
+
+```c
+static uint32_t OLED_Pow(uint32_t X, uint32_t Y)
+{
+	uint32_t Result = 1;
+
+	while (Y > 0)
+	{
+		Result *= X;
+		Y--;
+	}
+	return Result;
+}
+```
+
+`static` 表示内部辅助函数，不对外暴露。用 `while (Y > 0)` 而非 `while (Y--)`，后者在 `Y=0` 时会把 `Y` 递减成 `0xFFFFFFFF`（虽然对局部副本无害，但习惯上避免）。
+
+#### 7.3 四个函数
+
+```c
+void OLED_ShowNum(uint8_t Line, uint8_t Column, uint32_t Number, uint8_t Length)
+{
+	uint8_t i;
+
+	for (i = 0; i < Length; i++)
+	{
+		OLED_ShowChar(Line, Column + i, Number / OLED_Pow(10, Length - i - 1) % 10 + '0');
+	}
+}
+
+void OLED_ShowSignedNum(uint8_t Line, uint8_t Column, int32_t Number, uint8_t Length)
+{
+	uint8_t i;
+	uint32_t Abs;
+
+	if (Number >= 0)
+	{
+		OLED_ShowChar(Line, Column, '+');
+		Abs = (uint32_t)Number;
+	}
+	else
+	{
+		OLED_ShowChar(Line, Column, '-');
+		Abs = (uint32_t)(-Number);
+	}
+
+	for (i = 0; i < Length; i++)
+	{
+		OLED_ShowChar(Line, Column + i + 1, Abs / OLED_Pow(10, Length - i - 1) % 10 + '0');
+	}
+}
+
+void OLED_ShowHexNum(uint8_t Line, uint8_t Column, uint32_t Number, uint8_t Length)
+{
+	uint8_t i;
+	uint8_t Digit;
+
+	for (i = 0; i < Length; i++)
+	{
+		Digit = Number / OLED_Pow(16, Length - i - 1) % 16;
+
+		if (Digit < 10)
+		{
+			OLED_ShowChar(Line, Column + i, Digit + '0');
+		}
+		else
+		{
+			OLED_ShowChar(Line, Column + i, Digit - 10 + 'A');
+		}
+	}
+}
+
+void OLED_ShowBinNum(uint8_t Line, uint8_t Column, uint32_t Number, uint8_t Length)
+{
+	uint8_t i;
+
+	for (i = 0; i < Length; i++)
+	{
+		OLED_ShowChar(Line, Column + i, Number / OLED_Pow(2, Length - i - 1) % 2 + '0');
+	}
+}
+```
+
+`ShowSignedNum` 的符号占 `Column`，数字从 `Column+1` 起，**总宽度是 `Length+1`**。
+
+#### 7.4 `Length` 静默截断（最高频 bug）
+
+`OLED_ShowNum(1, 1, 1234, 3)` 显示 **`234`** —— 最高位被丢弃，**不报错、不警告**。
+
+因为 `Length=3` 只循环 3 次，算出的是百/十/个位。
+
+| `Length` 与实际位数 | 结果 |
+| --- | --- |
+| 小于 | 高位截断，静默出错 |
+| 等于 | 正确 |
+| 大于 | 补前导 0，如 `001234` |
+
+**接 ADC 时尤其要注意**：12 位 ADC 最大 4095（4 位），给 `Length=3` 会吃掉千位。宁可给大。
+
+#### 7.5 为什么不直接用 `sprintf`
+
+```c
+char buf[8];
+sprintf(buf, "%d", num);
+OLED_ShowString(1, 1, buf);
+```
+
+| | 手写拆位 | `sprintf` |
+| --- | --- | --- |
+| 代码量 | ~40 行 | 3 行 |
+| Flash | ~300 字节 | **+6~10 KB**（链入 printf 引擎） |
+| 风险 | 无 | `buf` 过小会**栈溢出**，`sprintf` 不检查长度 |
+
+F103C8 仅 64 KB Flash，10 KB 不可忽略。**学习阶段手写以理解原理，产品阶段再权衡。** 裸机上应使用 `snprintf(buf, sizeof(buf), ...)`，它会截断而非溢出。
+
+#### 7.6 实测（2026-12-03）
+
+```c
+OLED_Init();
+OLED_Clear();
+OLED_ShowString(1, 1, "Num:");  OLED_ShowNum(1, 6, 1234, 4);
+OLED_ShowString(2, 1, "Sgn:");  OLED_ShowSignedNum(2, 6, -567, 3);
+OLED_ShowString(3, 1, "Hex:");  OLED_ShowHexNum(3, 6, 0xABCD, 4);
+OLED_ShowString(4, 1, "Bin:");  OLED_ShowBinNum(4, 6, 0x0A, 8);
+```
+
+显示正确：
+
+```
+Num:1234
+Sgn:-567
+Hex:ABCD
+Bin:00001010
+```
+
+**已知的理论边界**（不影响使用）：
+
+- `ShowSignedNum` 在 `Number == INT32_MIN` 时 `-Number` 属有符号溢出（UB）。ARM 补码下实际结果正确。
+- `OLED_Pow` 十进制 `Length > 10` 时溢出；二进制 `Length > 32` 时溢出。
+
+#### 7.7 完整 API 速查
+
+| 层 | 函数 | 说明 |
+| --- | --- | --- |
+| 传输 | `OLED_WriteCommand(cmd)` | 发一条命令（控制字节 0x00） |
+| 传输 | `OLED_WriteData(dat)` | 发一个显存字节（控制字节 0x40） |
+| 初始化 | `OLED_Init()` | 23 条命令批量发送，含 100 ms 上电延时 |
+| 定位 | `OLED_SetCursor(Y, X)` | **Y = 页 0~7，X = 列 0~127** |
+| 定位 | `OLED_Clear()` | 清屏，等价 `OLED_Test(0x00)` |
+| 调试 | `OLED_Test(dat)` | 整屏填充，`0x0F` 可验证 bit 序 |
+| 字符 | `OLED_ShowChar(Line, Col, ch)` | **Line 1~4，Col 1~16**，自动越界保护 |
+| 字符 | `OLED_ShowString(Line, Col, *str)` | 不自动换行，超长静默截断 |
+| 数字 | `OLED_ShowNum(Line, Col, n, len)` | 十进制无符号 |
+| 数字 | `OLED_ShowSignedNum(...)` | 十进制带符号，宽度 `len+1` |
+| 数字 | `OLED_ShowHexNum(...)` | 十六进制大写 |
+| 数字 | `OLED_ShowBinNum(...)` | 二进制 |
+
+**坐标系有两套，不要混**：
+
+- `OLED_SetCursor` 用**物理坐标**：Y = 页号 0~7，X = 列号 0~127
+- `OLED_ShowChar` 及以上用**逻辑坐标**：Line = 行号 **1~4**，Column = 字符列 **1~16**
+
+`ShowChar` 内部换算：`页号 = (Line-1)*2`，`列号 = (Column-1)*8`。
 
 ---
 

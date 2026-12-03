@@ -8,6 +8,12 @@
 #define OLED_CTRL_CMD 		0x00				/* Co=0, D/C#=0 -> 后续为命令 */
 #define OLED_CTRL_DATA 		0x40				/* Co=0, D/C#=1 -> 后续为数据 */
 
+/* =============== 屏幕几何参数 ============== */
+#define OLED_WIDTH        128
+#define OLED_HEIGHT       64
+#define OLED_PAGE_NUM     (OLED_HEIGHT / 8)     /* 8 页 */
+#define OLED_LINE_MAX     (OLED_HEIGHT / 16)    /* 4 行（字符高 16 像素） */
+#define OLED_COLUMN_MAX   (OLED_WIDTH  / 8)     /* 16 列（字符宽 8 像素） */
 /**
  * @brief  向 SSD1306 发送一条命令
  * @param  cmd: 命令字节，见 SSD1306 数据手册 9.1 节 Command Table
@@ -79,7 +85,7 @@ void OLED_Init(void)
  * @param  Y: 页地址 0~7（注意不是像素行 0~63）
  * @param  X: 列地址 0~127 
  */
-void OLED_SetCursor(uint8_t Y,uint8_t X)
+void OLED_SetCursor(uint8_t Y, uint8_t X)
 {
 	OLED_WriteCommand(0xB0 | Y);                    /* 页地址 */
 	OLED_WriteCommand(0x10 | ((X & 0xF0) >> 4));    /* 列地址高 4 位 */
@@ -92,15 +98,7 @@ void OLED_SetCursor(uint8_t Y,uint8_t X)
   */
 void OLED_Clear(void)
 {
-	uint8_t i, j;
-	for (j = 0; j < 8; j++)
-	{
-		OLED_SetCursor(j, 0);
-		for (i = 0; i < 128; i++)
-		{
-			OLED_WriteData(0x00);
-		}
-	}
+	OLED_Test(0x00);
 }
 
 /**
@@ -110,10 +108,10 @@ void OLED_Clear(void)
 void OLED_Test(uint8_t dat)
 {
 	uint8_t i, j;
-	for (j = 0; j < 8; j++)
+	for (j = 0; j < OLED_PAGE_NUM; j++)
 	{
 		OLED_SetCursor(j, 0);
-		for (i = 0; i < 128; i++)
+		for (i = 0; i < OLED_WIDTH; i++)
 		{
 			OLED_WriteData(dat);
 		}
@@ -131,8 +129,10 @@ void OLED_ShowChar(uint8_t Line, uint8_t Column, char Char)
 	uint8_t i;
 	
 	/* 越界保护：字库只有 95 项，超出范围会读到数组外的 Flash */
-	if(Char < ' ' || Char > '~')return;
-	
+	if (Line < 1 || Line > OLED_LINE_MAX)     return;
+	if (Column < 1 || Column > OLED_COLUMN_MAX) return;
+	if (Char < ' ' || Char > '~')              return;
+
 	/* 上半页：页号 (Line-1)*2，从第 (Column-1)*8 列开始 */
 	OLED_SetCursor((Line - 1) * 2, (Column - 1) * 8);
 	for(i = 0;i < 8; i++)
@@ -159,5 +159,95 @@ void OLED_ShowString(uint8_t Line, uint8_t Column, char *String)
 	for(i = 0; String[i] != '\0'; i++)
 	{
 		OLED_ShowChar(Line, Column + i, String[i]);
+	}
+}
+
+/**
+ * @brief  整数乘方（仅用于拆位，非通用数学库）
+ */
+static uint32_t OLED_Pow(uint32_t X, uint32_t Y)
+{
+	uint32_t Result = 1;
+
+	while (Y > 0)
+	{
+		Result *= X;
+		Y--;
+	}
+	return Result;
+}
+
+/**
+ * @brief  显示十进制无符号整数
+ * @param  Length: 显示位数，不足补前导 0，超出则高位数被截断
+ */
+void OLED_ShowNum(uint8_t Line, uint8_t Column, uint32_t Number, uint8_t Length)
+{
+	uint8_t i;
+
+	for (i = 0; i < Length; i++)
+	{
+		OLED_ShowChar(Line, Column + i, Number / OLED_Pow(10, Length - i - 1) % 10 + '0');
+	}
+}
+
+/**
+ * @brief  显示十进制有符号整数（自动加 + / - 号）
+ */
+void OLED_ShowSignedNum(uint8_t Line, uint8_t Column, int32_t Number, uint8_t Length)
+{
+	uint8_t i;
+	uint32_t Abs;
+
+	if (Number >= 0)
+	{
+		OLED_ShowChar(Line, Column, '+');
+		Abs = (uint32_t)Number;
+	}
+	else
+	{
+		OLED_ShowChar(Line, Column, '-');
+		Abs = (uint32_t)(-Number);
+	}
+
+	for (i = 0; i < Length; i++)
+	{
+		OLED_ShowChar(Line, Column + i + 1, Abs / OLED_Pow(10, Length - i - 1) % 10 + '0');
+	}
+}
+
+/**
+ * @brief  显示十六进制（大写字母 A~F）
+ */
+void OLED_ShowHexNum(uint8_t Line, uint8_t Column, uint32_t Number, uint8_t Length)
+{
+	uint8_t i;
+	uint8_t Digit;
+
+	for (i = 0; i < Length; i++)
+	{
+		Digit = Number / OLED_Pow(16, Length - i - 1) % 16;
+
+		if (Digit < 10)
+		{
+			OLED_ShowChar(Line, Column + i, Digit + '0');
+		}
+		else
+		{
+			OLED_ShowChar(Line, Column + i, Digit - 10 + 'A');
+		}
+	}
+}
+
+/**
+ * @brief  显示二进制
+ */
+void OLED_ShowBinNum(uint8_t Line, uint8_t Column, uint32_t Number, uint8_t Length)
+{
+	uint8_t i;
+
+	for (i = 0; i < Length; i++)
+	{
+		OLED_ShowChar(Line, Column + i, Number / OLED_Pow(2, Length - i - 1) % 2 + '0');
 	}
 }

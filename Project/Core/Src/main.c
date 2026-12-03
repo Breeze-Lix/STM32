@@ -91,9 +91,18 @@ int main(void)
   /* USER CODE BEGIN 2 */
 	OLED_Init();
 	OLED_Clear();
-  OLED_ShowString(1, 1, "Hello");
-  OLED_ShowString(2, 1, "STM32 HAL");
-  OLED_ShowString(3, 1, "OLED OK!");
+	
+  OLED_ShowString(1, 1, "Num:");
+  OLED_ShowNum(1, 6, 1234, 4);
+
+  OLED_ShowString(2, 1, "Sgn:");
+  OLED_ShowSignedNum(2, 6, -567, 3);
+
+  OLED_ShowString(3, 1, "Hex:");
+  OLED_ShowHexNum(3, 6, 0xABCD, 4);
+
+  OLED_ShowString(4, 1, "Bin:");
+  OLED_ShowBinNum(4, 6, 0x0A, 8);
   /* USER CODE END 2 */
 
   /* Infinite loop */
