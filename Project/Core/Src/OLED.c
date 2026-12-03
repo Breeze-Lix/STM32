@@ -36,3 +36,93 @@ void OLED_WriteData(uint8_t dat)
 	
 	HAL_I2C_Master_Transmit(OLED_I2C, OLED_I2C_ADDR, buf, 2, OLED_TIMEOUT);
 }
+
+/**
+* @brief 初始化 OLED 控制器
+ */
+void OLED_Init(void)
+{
+	static const uint8_t seq[] = {
+        0xAE,               /* 关显示 */
+        0xD5, 0x80,         /* 时钟分频 */
+        0xA8, 0x3F,         /* 复用率 = 64 行 */
+        0xD3, 0x00,         /* 显示偏移 */
+        0x40,               /* 起始行 = 0 */
+        0xA1,               /* 段重映射：左右正常 */
+        0xC8,               /* COM 反向：上下正常 */
+        0xDA, 0x12,         /* COM 引脚配置 */
+        0x81, 0xCF,         /* 对比度 */
+        0xD9, 0xF1,         /* 预充电周期 */
+        0xDB, 0x30,         /* VCOMH */
+        0xA4,               /* 显示跟随 RAM */
+        0xA6,               /* 正常显示 */
+        0x8D, 0x14,         /* 电荷泵开 */
+        0xAF                /* 开显示 */
+	};
+	
+	uint8_t buf[1 + sizeof(seq)];
+	uint8_t i;
+	
+	HAL_Delay(100);
+	
+	buf[0] = OLED_CTRL_CMD;
+	for(i = 0; i < sizeof(seq); i++)
+	{
+		buf[1 + i] = seq[i];
+	}
+	
+	HAL_I2C_Master_Transmit(OLED_I2C, OLED_I2C_ADDR, buf, sizeof(buf), OLED_TIMEOUT);
+}
+
+/**
+ * @brief  设置写入光标
+ * @param  X: 列地址 0~127 
+ * @param  Y: 页地址 0~7（注意不是像素行 0~63）
+ */
+void OLED_SetCursor(uint8_t Y,uint8_t X)
+{
+	OLED_WriteCommand(0xB0 | Y);                    /* 页地址 */
+	OLED_WriteCommand(0x10 | ((X & 0xF0) >> 4));    /* 列地址高 4 位 */
+	OLED_WriteCommand(0x00 | (X & 0x0F));           /* 列地址低 4 位 */
+}
+
+/**
+  * @brief  OLED清屏
+  * @param  无
+  */
+void OLED_Clear(void)
+{
+	uint8_t i, j;
+	for (j = 0; j < 8; j++)
+	{
+		OLED_SetCursor(j, 0);
+		for (i = 0; i < 128; i++)
+		{
+			OLED_WriteData(0x00);
+		}
+	}
+}
+
+/**
+ * @brief  调试用：整屏填充同一字节
+ * @param  dat: 0x00 全黑 / 0xFF 全白 / 0x0F 每页上半亮
+ */
+void OLED_Test(uint8_t dat)
+{
+	uint8_t i, j;
+	for (j = 0; j < 8; j++)
+	{
+		OLED_SetCursor(j, 0);
+		for (i = 0; i < 128; i++)
+		{
+			OLED_WriteData(dat);
+		}
+	}
+}
+
+/**
+ * @brief  显示一个 8x16 ASCII 字符
+ * @param  Line:   行号，1~4（128x64 屏共 4 行）
+ * @param  Column: 列号，1~16（每行 16 个字符）
+ * @param  Char:   要显示的字符，范围 ' ' ~ '~'
+ */

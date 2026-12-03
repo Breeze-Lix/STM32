@@ -44,8 +44,7 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-volatile HAL_StatusTypeDef probe_ret;   /* 探测结果 */
-volatile uint32_t probe_err;            /* HAL 内部错误码 */
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -90,8 +89,8 @@ int main(void)
   MX_GPIO_Init();
   MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
-	probe_ret = HAL_I2C_IsDeviceReady(&hi2c1, OLED_I2C_ADDR, 3, 100);
-	probe_err = hi2c1.ErrorCode;
+	OLED_Init();
+	OLED_Test(0x0F);
   /* USER CODE END 2 */
 
   /* Infinite loop */
