@@ -90,7 +90,10 @@ int main(void)
   MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
 	OLED_Init();
-	OLED_Test(0x0F);
+	OLED_Clear();
+  OLED_ShowString(1, 1, "Hello");
+  OLED_ShowString(2, 1, "STM32 HAL");
+  OLED_ShowString(3, 1, "OLED OK!");
   /* USER CODE END 2 */
 
   /* Infinite loop */

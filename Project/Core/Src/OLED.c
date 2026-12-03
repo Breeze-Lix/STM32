@@ -76,8 +76,8 @@ void OLED_Init(void)
 
 /**
  * @brief  设置写入光标
- * @param  X: 列地址 0~127 
  * @param  Y: 页地址 0~7（注意不是像素行 0~63）
+ * @param  X: 列地址 0~127 
  */
 void OLED_SetCursor(uint8_t Y,uint8_t X)
 {
@@ -126,3 +126,38 @@ void OLED_Test(uint8_t dat)
  * @param  Column: 列号，1~16（每行 16 个字符）
  * @param  Char:   要显示的字符，范围 ' ' ~ '~'
  */
+void OLED_ShowChar(uint8_t Line, uint8_t Column, char Char)
+{
+	uint8_t i;
+	
+	/* 越界保护：字库只有 95 项，超出范围会读到数组外的 Flash */
+	if(Char < ' ' || Char > '~')return;
+	
+	/* 上半页：页号 (Line-1)*2，从第 (Column-1)*8 列开始 */
+	OLED_SetCursor((Line - 1) * 2, (Column - 1) * 8);
+	for(i = 0;i < 8; i++)
+	{
+		OLED_WriteData(OLED_F8x16[Char - ' '][i]);
+	}
+
+	/* 下半页：页号 +1，同样的起始列 */
+	OLED_SetCursor((Line - 1) * 2 + 1, (Column - 1) * 8);
+	for (i = 0; i < 8; i++)
+	{
+		OLED_WriteData(OLED_F8x16[Char - ' '][i + 8]);
+	}
+	
+}
+
+/**
+ * @brief  显示字符串（自动换列，不自动换行）
+ */
+void OLED_ShowString(uint8_t Line, uint8_t Column, char *String)
+{
+	uint8_t i;
+	
+	for(i = 0; String[i] != '\0'; i++)
+	{
+		OLED_ShowChar(Line, Column + i, String[i]);
+	}
+}
