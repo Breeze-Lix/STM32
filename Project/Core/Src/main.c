@@ -20,6 +20,7 @@
 #include "main.h"
 #include "i2c.h"
 #include "tim.h"
+#include "usart.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
@@ -49,6 +50,9 @@
 /* USER CODE BEGIN PV */
 uint32_t key_release = 0;
 uint8_t key_last;
+
+static uint8_t show_note   = 0xFF;   /* 上次画上屏的个位�?0xFF 保证�?机必画一�? */
+static uint8_t show_octave = 0xFF;   /* 上次画上屏的十位 */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -91,9 +95,9 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
-  MX_TIM1_Init();
   MX_TIM3_Init();
   MX_I2C1_Init();
+  MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
 	OLED_Init();
 	OLED_Clear();
@@ -125,7 +129,20 @@ int main(void)
 			}
 		}
 		
-		OLED_ShowNum(3, 8, key_last, 1);
+		/* 十位是八度：0 中音 1 高音 2 低音；个位是音名 1~7
+		 * 上点用字库里的反引号 `（像素在�? 1~2 行），下点用逗号 ,（落到第 15 行）
+		 * 中音用空格擦掉上�?次的点，避免�?/低音切回中音后残�? */
+		{
+			uint8_t octave = key_last / 10;
+			uint8_t note   = key_last % 10;
+			if(note != show_note || octave != show_octave)
+			{
+				show_note   = note;
+				show_octave = octave;
+				OLED_ShowNum(3, 8, note, 1);
+				OLED_ShowChar(3, 9, octave == 1 ? '`' : octave == 2 ? ',' : ' ');
+			}
+		}
 		HAL_Delay(10);
   }
   /* USER CODE END 3 */

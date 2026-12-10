@@ -14,10 +14,13 @@ typedef struct{
 }Tune;
 
 
-typedef enum {TUNE_Do = 1, TUNE_Re, 
-			TUNE_Mi, TUNE_Fa,
-			TUNE_Sol, TUNE_La, 
-			TUNE_Si, TUNE_DoL,
+typedef enum {TUNE_Do_5 = 1, TUNE_Re_5, 
+			TUNE_Mi_5, TUNE_Fa_5,
+			TUNE_Sol_5, TUNE_La_5, 
+			TUNE_Si_5, TUNE_Do_6 = 11,
+			TUNE_Re_6, TUNE_Mi_6,
+			TUNE_Fa_6, TUNE_Sol_6,
+			TUNE_Sol_4 = 25, TUNE_La_4, TUNE_Si_4,
 		 }Tune_Name;
 
 uint8_t Key_Check(void);
